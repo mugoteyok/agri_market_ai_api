@@ -257,6 +257,9 @@ def get_access_token():
         "Ocp-Apim-Subscription-Key":
             MTN_COLLECTION_SUBSCRIPTION_KEY,
 
+        "X-Target-Environment":
+
+            MTN_ENVIRONMENT,
     }
 
     try:
@@ -330,6 +333,9 @@ def get_disbursement_access_token():
         "Ocp-Apim-Subscription-Key":
             MTN_DISBURSEMENT_SUBSCRIPTION_KEY,
 
+        "X-Target-Environment":
+
+            MTN_ENVIRONMENT,
     }
 
     try:
