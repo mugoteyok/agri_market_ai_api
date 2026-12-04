@@ -1,11 +1,13 @@
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
+from auth import AuthenticatedContext, get_authenticated_context
 from pydantic import BaseModel, Field
 
-from database import supabase
+from database import get_admin_supabase, supabase
 
 from services.mtn_service import (
     request_payment,
     get_payment_status,
+    verify_collection_payment,
     MTN_CURRENCY,
 )
 
@@ -167,8 +169,13 @@ def normalize_phone_number(
     "/promotions"
 )
 async def create_promotion(
-    promotion: PromotionCreate
+    promotion: PromotionCreate,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
 ):
+
+    authenticated_seller_id = str(context.user.id)
+    if str(promotion.seller_id).strip() != authenticated_seller_id:
+        raise HTTPException(status_code=403, detail="You cannot create a promotion for another supplier.")
 
     seller_type = (
         promotion.seller_type
@@ -204,7 +211,7 @@ async def create_promotion(
 
         product_response = (
 
-            supabase
+            context.db
 
             .table("products")
 
@@ -384,7 +391,7 @@ async def create_promotion(
 
         existing_response = (
 
-            supabase
+            context.db
 
             .table("product_promotions")
 
@@ -522,7 +529,7 @@ async def create_promotion(
 
         response = (
 
-            supabase
+            get_admin_supabase()
 
             .table(
                 "product_promotions"
@@ -602,9 +609,12 @@ async def pay_for_promotion(
 
     promotion_id: str,
 
-    payment: PromotionPaymentRequest
+    payment: PromotionPaymentRequest,
 
+    context: AuthenticatedContext = Depends(get_authenticated_context),
 ):
+
+    authenticated_seller_id = str(context.user.id)
 
     # ========================================================
     # GET PROMOTION
@@ -612,7 +622,7 @@ async def pay_for_promotion(
 
     response = (
 
-        supabase
+        context.db
 
         .table(
             "product_promotions"
@@ -624,6 +634,7 @@ async def pay_for_promotion(
             "id",
             promotion_id
         )
+        .eq("seller_id", authenticated_seller_id)
 
         .execute()
 
@@ -884,7 +895,7 @@ async def pay_for_promotion(
 
         payment_update_response = (
 
-            supabase
+            get_admin_supabase()
 
             .table(
                 "product_promotions"
@@ -898,6 +909,7 @@ async def pay_for_promotion(
                 "id",
                 promotion_id
             )
+            .eq("seller_id", authenticated_seller_id)
 
             .execute()
 
@@ -987,9 +999,12 @@ async def pay_for_promotion(
 )
 async def check_promotion_payment_status(
 
-    promotion_id: str
+    promotion_id: str,
 
+    context: AuthenticatedContext = Depends(get_authenticated_context),
 ):
+
+    authenticated_seller_id = str(context.user.id)
 
     # ========================================================
     # GET PROMOTION
@@ -997,7 +1012,7 @@ async def check_promotion_payment_status(
 
     response = (
 
-        supabase
+        context.db
 
         .table(
             "product_promotions"
@@ -1009,6 +1024,7 @@ async def check_promotion_payment_status(
             "id",
             promotion_id
         )
+        .eq("seller_id", authenticated_seller_id)
 
         .execute()
 
@@ -1060,7 +1076,7 @@ async def check_promotion_payment_status(
 
                 update_response = (
 
-                    supabase
+                    get_admin_supabase()
 
                     .table(
                         "product_promotions"
@@ -1077,6 +1093,7 @@ async def check_promotion_payment_status(
                         "id",
                         promotion_id
                     )
+                    .eq("seller_id", authenticated_seller_id)
 
                     .execute()
 
@@ -1188,6 +1205,28 @@ async def check_promotion_payment_status(
     )
 
     # ========================================================
+    # VERIFY FINAL MTN PAYMENT DETAILS
+    # Do not change promotion state using an unverified result.
+    # ========================================================
+
+    if mtn_result in {"SUCCESSFUL", "FAILED", "REJECTED"}:
+        try:
+            expected_amount = get_promotion_fee(
+                int(promotion.get("duration_days") or 0)
+            )
+            verify_collection_payment(
+                {
+                    "payment_external_id": promotion.get("payment_reference"),
+                    "total_amount": expected_amount,
+                },
+                mtn_status,
+            )
+        except (TypeError, ValueError) as e:
+            raise HTTPException(
+                status_code=502,
+                detail=f"MTN payment details could not be verified: {e}",
+            )
+    # ========================================================
     # SUCCESSFUL PAYMENT
     # ========================================================
 
@@ -1239,7 +1278,7 @@ async def check_promotion_payment_status(
 
             product_response = (
 
-                supabase
+                context.db
 
                 .table("products")
 
@@ -1288,7 +1327,7 @@ async def check_promotion_payment_status(
 
         update_response = (
 
-            supabase
+            get_admin_supabase()
 
             .table(
                 "product_promotions"
@@ -1320,6 +1359,7 @@ async def check_promotion_payment_status(
                 "id",
                 promotion_id
             )
+            .eq("seller_id", authenticated_seller_id)
 
             .eq(
                 "payment_status",
@@ -1339,7 +1379,7 @@ async def check_promotion_payment_status(
 
             latest_response = (
 
-                supabase
+                context.db
 
                 .table(
                     "product_promotions"
@@ -1351,6 +1391,7 @@ async def check_promotion_payment_status(
                     "id",
                     promotion_id
                 )
+                .eq("seller_id", authenticated_seller_id)
 
                 .limit(1)
 
@@ -1593,7 +1634,7 @@ async def check_promotion_payment_status(
 
             update_response = (
 
-                supabase
+                get_admin_supabase()
 
                 .table(
                     "product_promotions"
@@ -1610,6 +1651,8 @@ async def check_promotion_payment_status(
                     "id",
                     promotion_id
                 )
+                .eq("seller_id", authenticated_seller_id)
+                .eq("payment_status", "pending")
 
                 .execute()
 
@@ -1620,6 +1663,41 @@ async def check_promotion_payment_status(
             print(
                 "PROMOTION FAILED PAYMENT UPDATE ERROR:",
                 repr(e)
+            )
+
+            raise HTTPException(
+                status_code=502,
+                detail="MTN reported a failed payment, but its status could not be saved. Refresh payment status before retrying.",
+            )
+
+        if not update_response.data:
+            latest_response = (
+                context.db
+                .table("product_promotions")
+                .select("*")
+                .eq("id", promotion_id)
+                .eq("seller_id", authenticated_seller_id)
+                .limit(1)
+                .execute()
+            )
+            latest_promotion = (
+                latest_response.data[0]
+                if latest_response.data
+                else promotion
+            )
+            if latest_promotion.get("payment_status") == "paid":
+                return {
+                    "promotion_id": promotion_id,
+                    "payment_status": "paid",
+                    "status": latest_promotion.get("status"),
+                    "promotion_status": latest_promotion.get("status"),
+                    "mtn_status": mtn_result,
+                    "payment_reference": latest_promotion.get("payment_reference"),
+                    "message": "A successful payment is already recorded for this promotion.",
+                }
+            raise HTTPException(
+                status_code=409,
+                detail="Promotion payment state changed during verification. Refresh its status.",
             )
 
         return {
@@ -1698,14 +1776,19 @@ async def check_promotion_payment_status(
     "/promotions/supplier/{seller_id}"
 )
 async def get_supplier_promotions(
-    seller_id: str
+    seller_id: str,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
 ):
+
+    authenticated_seller_id = str(context.user.id)
+    if str(seller_id).strip() != authenticated_seller_id:
+        raise HTTPException(status_code=403, detail="You cannot access another supplier's promotions.")
 
     try:
 
         response = (
 
-            supabase
+            context.db
 
             .table(
                 "product_promotions"
@@ -1764,7 +1847,7 @@ async def get_supplier_promotions(
 
                     update_response = (
 
-                        supabase
+                        get_admin_supabase()
 
                         .table(
                             "product_promotions"
@@ -1781,6 +1864,7 @@ async def get_supplier_promotions(
                             "id",
                             promotion["id"]
                         )
+                        .eq("seller_id", authenticated_seller_id)
 
                         .execute()
 
@@ -1846,9 +1930,9 @@ async def get_active_promotions():
                 "active"
             )
 
-            .eq(
+            .in_(
                 "payment_status",
-                "paid"
+                ["paid", "included"]
             )
 
             .lte(
@@ -1898,14 +1982,17 @@ async def get_active_promotions():
     "/promotions/{promotion_id}/cancel"
 )
 async def cancel_promotion(
-    promotion_id: str
+    promotion_id: str,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
 ):
+
+    authenticated_seller_id = str(context.user.id)
 
     try:
 
         response = (
 
-            supabase
+            get_admin_supabase()
 
             .table(
                 "product_promotions"
@@ -1922,6 +2009,7 @@ async def cancel_promotion(
                 "id",
                 promotion_id
             )
+            .eq("seller_id", authenticated_seller_id)
 
             .execute()
 
@@ -1979,14 +2067,17 @@ async def cancel_promotion(
     "/promotions/{promotion_id}/expire"
 )
 async def expire_promotion(
-    promotion_id: str
+    promotion_id: str,
+    context: AuthenticatedContext = Depends(get_authenticated_context),
 ):
+
+    authenticated_seller_id = str(context.user.id)
 
     try:
 
         response = (
 
-            supabase
+            get_admin_supabase()
 
             .table(
                 "product_promotions"
@@ -2003,6 +2094,7 @@ async def expire_promotion(
                 "id",
                 promotion_id
             )
+            .eq("seller_id", authenticated_seller_id)
 
             .execute()
 

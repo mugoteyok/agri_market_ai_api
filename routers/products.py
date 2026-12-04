@@ -710,9 +710,9 @@ async def get_farm_supplies():
                 "active"
             )
 
-            .eq(
+            .in_(
                 "payment_status",
-                "paid"
+                ["paid", "included"]
             )
 
             .lte(
