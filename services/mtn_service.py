@@ -1,5 +1,6 @@
 import base64
 import os
+from urllib.parse import urlparse
 import uuid
 import json
 from decimal import Decimal, InvalidOperation
@@ -49,6 +50,11 @@ MTN_API_KEY = os.getenv(
     "MTN_API_KEY"
 )
 
+# Credentials issued for MTN's upgraded MoMo API platform.
+# These are selected only when the new platform hostname is configured.
+MTN_COLLECTION_USER_ID = os.getenv("MTN_COLLECTION_USER_ID")
+MTN_COLLECTION_CREDENTIAL_TOKEN = os.getenv("MTN_COLLECTION_CREDENTIAL_TOKEN")
+
 
 # ============================================================
 # DISBURSEMENT API USER AND API KEY
@@ -63,6 +69,10 @@ MTN_DISBURSEMENT_API_KEY = os.getenv(
     "MTN_DISBURSEMENT_API_KEY",
     MTN_API_KEY
 )
+
+# New-platform disbursement credentials, kept separate from collections.
+MTN_DISBURSEMENT_USER_ID = os.getenv("MTN_DISBURSEMENT_USER_ID")
+MTN_DISBURSEMENT_CREDENTIAL_TOKEN = os.getenv("MTN_DISBURSEMENT_CREDENTIAL_TOKEN")
 
 
 # ============================================================
@@ -96,6 +106,34 @@ MTN_DISBURSEMENT_BASE_URL = os.getenv(
     "MTN_DISBURSEMENT_BASE_URL",
     MTN_BASE_URL
 ).rstrip("/")
+
+
+def _uses_new_momo_platform(base_url: str) -> bool:
+    # Match only the exact hostname of MTN's upgraded MoMo API.
+    return (urlparse(str(base_url)).hostname or "").lower() == "momoapi.momo.africa"
+
+
+def _get_collection_token_credentials():
+    if _uses_new_momo_platform(MTN_BASE_URL):
+        return MTN_COLLECTION_USER_ID, MTN_COLLECTION_CREDENTIAL_TOKEN
+    return MTN_API_USER, MTN_API_KEY
+
+
+def _get_disbursement_token_credentials():
+    if _uses_new_momo_platform(MTN_DISBURSEMENT_BASE_URL):
+        return MTN_DISBURSEMENT_USER_ID, MTN_DISBURSEMENT_CREDENTIAL_TOKEN
+    return MTN_DISBURSEMENT_API_USER, MTN_DISBURSEMENT_API_KEY
+
+
+def _append_market_config_errors(missing: list, base_url: str) -> None:
+    target = str(MTN_ENVIRONMENT or "").strip().lower()
+    currency = str(MTN_CURRENCY or "").strip().upper()
+
+    if _uses_new_momo_platform(base_url) and (not target or target == "sandbox"):
+        missing.append("MTN_ENVIRONMENT (set a country target, for example mtnuganda)")
+
+    if target == "mtnuganda" and currency != "UGX":
+        missing.append("MTN_CURRENCY (set to UGX for mtnuganda)")
 
 
 # ============================================================
@@ -162,70 +200,66 @@ def normalize_collection_msisdn(phone_number: str) -> str:
 # ============================================================
 
 def validate_collection_config():
-
     missing = []
 
     if not MTN_COLLECTION_SUBSCRIPTION_KEY:
+        missing.append("MTN_COLLECTION_SUBSCRIPTION_KEY")
 
-        missing.append(
-            "MTN_COLLECTION_SUBSCRIPTION_KEY"
-        )
+    user_id, credential = _get_collection_token_credentials()
+    new_platform = _uses_new_momo_platform(MTN_BASE_URL)
+    user_name = "MTN_COLLECTION_USER_ID" if new_platform else "MTN_API_USER"
+    credential_name = (
+        "MTN_COLLECTION_CREDENTIAL_TOKEN" if new_platform else "MTN_API_KEY"
+    )
 
-    if not MTN_API_USER:
+    if not user_id:
+        missing.append(user_name)
+    if not credential:
+        missing.append(credential_name)
 
-        missing.append(
-            "MTN_API_USER"
-        )
-
-    if not MTN_API_KEY:
-
-        missing.append(
-            "MTN_API_KEY"
-        )
+    _append_market_config_errors(missing, MTN_BASE_URL)
 
     if missing:
-
         raise Exception(
             "Missing MTN Collections environment variables: "
             + ", ".join(missing)
         )
 
 
-# ============================================================
 # VALIDATE DISBURSEMENTS CONFIGURATION
 # ============================================================
 
 def validate_disbursement_config():
-
     missing = []
 
     if not MTN_DISBURSEMENT_SUBSCRIPTION_KEY:
+        missing.append("MTN_DISBURSEMENT_SUBSCRIPTION_KEY")
 
-        missing.append(
-            "MTN_DISBURSEMENT_SUBSCRIPTION_KEY"
-        )
+    user_id, credential = _get_disbursement_token_credentials()
+    new_platform = _uses_new_momo_platform(MTN_DISBURSEMENT_BASE_URL)
+    user_name = (
+        "MTN_DISBURSEMENT_USER_ID" if new_platform else "MTN_DISBURSEMENT_API_USER"
+    )
+    credential_name = (
+        "MTN_DISBURSEMENT_CREDENTIAL_TOKEN"
+        if new_platform
+        else "MTN_DISBURSEMENT_API_KEY"
+    )
 
-    if not MTN_DISBURSEMENT_API_USER:
+    if not user_id:
+        missing.append(user_name)
+    if not credential:
+        missing.append(credential_name)
 
-        missing.append(
-            "MTN_DISBURSEMENT_API_USER"
-        )
-
-    if not MTN_DISBURSEMENT_API_KEY:
-
-        missing.append(
-            "MTN_DISBURSEMENT_API_KEY"
-        )
+    _append_market_config_errors(missing, MTN_DISBURSEMENT_BASE_URL)
 
     if missing:
-
         raise Exception(
             "Missing MTN Disbursement environment variables: "
             + ", ".join(missing)
         )
 
 
-# ============================================================
 # GET COLLECTION ACCESS TOKEN
 # ============================================================
 
@@ -233,9 +267,8 @@ def get_access_token():
 
     validate_collection_config()
 
-    credentials = (
-        f"{MTN_API_USER}:{MTN_API_KEY}"
-    )
+    user_id, credential_token = _get_collection_token_credentials()
+    credentials = f"{user_id}:{credential_token}"
 
     encoded_credentials = (
         base64.b64encode(
@@ -308,10 +341,8 @@ def get_disbursement_access_token():
 
     validate_disbursement_config()
 
-    credentials = (
-        f"{MTN_DISBURSEMENT_API_USER}:"
-        f"{MTN_DISBURSEMENT_API_KEY}"
-    )
+    user_id, credential_token = _get_disbursement_token_credentials()
+    credentials = f"{user_id}:{credential_token}"
 
     encoded_credentials = (
         base64.b64encode(
