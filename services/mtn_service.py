@@ -427,6 +427,8 @@ def request_payment(
 
     payee_note: str,
 
+    reference_id: str | None = None,
+
 ):
 
     validate_collection_config()
@@ -457,9 +459,7 @@ def request_payment(
     # It must later be used when checking payment status.
     # --------------------------------------------------------
 
-    reference_id = str(
-        uuid.uuid4()
-    )
+    reference_id = str(reference_id or uuid.uuid4())
 
     url = (
         f"{MTN_BASE_URL}"

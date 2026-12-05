@@ -137,6 +137,7 @@ async def create_subscription_payment(
         )
 
     tx_ref = f"AGRISUB-{uuid.uuid4()}"
+    mtn_reference_id = str(uuid.uuid4())
 
     try:
         payment_response = (
@@ -148,6 +149,7 @@ async def create_subscription_payment(
                 "currency": "UGX",
                 "payment_provider": "mtn",
                 "tx_ref": tx_ref,
+                "provider_reference": mtn_reference_id,
                 "payment_method": "mobile_money",
                 "phone_number": phone_number,
                 "status": "pending",
@@ -178,6 +180,7 @@ async def create_subscription_payment(
             external_id=tx_ref,
             payer_message=f"Agri Market {plan.get('name')} subscription",
             payee_note="Agri Market subscription payment",
+            reference_id=mtn_reference_id,
         )
     except Exception:
         # The request may have reached MTN even if the connection failed.
@@ -196,10 +199,21 @@ async def create_subscription_payment(
         except Exception:
             pass
 
-        raise HTTPException(
-            status_code=502,
-            detail="The payment request outcome is uncertain. Check payment status before trying again.",
-        )
+        return {
+            "success": True,
+            "request_accepted": False,
+            "request_outcome": "unknown",
+            "message": (
+                "The MTN request outcome is uncertain. This payment has been "
+                "saved for verification. Do not start another payment request."
+            ),
+            "payment_id": payment_id,
+            "tx_ref": tx_ref,
+            "provider_reference": mtn_reference_id,
+            "status": "pending",
+            "plan": plan.get("name"),
+            "amount": float(amount),
+        }
 
     if not isinstance(mtn, dict):
         raise HTTPException(
@@ -261,6 +275,8 @@ async def create_subscription_payment(
 
     return {
         "success": True,
+        "request_accepted": True,
+        "request_outcome": "accepted",
         "message": "Mobile Money payment request sent. Approve the payment on your phone.",
         "payment_id": payment_id,
         "tx_ref": tx_ref,
@@ -269,6 +285,54 @@ async def create_subscription_payment(
         "plan": plan.get("name"),
         "amount": float(amount),
     }
+
+
+@router.get("/subscriptions/payments/pending")
+async def list_pending_subscription_payments(
+    context: AuthenticatedContext = Depends(get_authenticated_context),
+):
+    """Return a small, supplier-scoped list of payments awaiting MTN confirmation."""
+    supplier_id = str(context.user.id)
+    admin = _admin()
+
+    try:
+        response = (
+            admin.table("subscription_payments")
+            .select(
+                "id, plan_id, amount_ugx, currency, status, "
+                "provider_reference, created_at, subscription_plans(name)"
+            )
+            .eq("supplier_id", supplier_id)
+            .eq("status", "pending")
+            .order("created_at", desc=True)
+            .limit(20)
+            .execute()
+        )
+    except Exception:
+        raise HTTPException(
+            status_code=503,
+            detail="Unable to retrieve pending subscription payments.",
+        )
+
+    payments = []
+    for row in response.data or []:
+        plan_data = row.get("subscription_plans") or {}
+        if isinstance(plan_data, list):
+            plan_data = plan_data[0] if plan_data else {}
+        if not isinstance(plan_data, dict):
+            plan_data = {}
+
+        payments.append({
+            "payment_id": str(row.get("id") or ""),
+            "plan": plan_data.get("name") or "Subscription",
+            "amount": row.get("amount_ugx"),
+            "currency": row.get("currency") or "UGX",
+            "status": row.get("status") or "pending",
+            "created_at": row.get("created_at"),
+            "can_verify": bool(row.get("provider_reference")),
+        })
+
+    return {"payments": payments}
 
 
 @router.get("/subscriptions/payment/{payment_id}/verify")
