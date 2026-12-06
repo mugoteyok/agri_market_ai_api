@@ -1976,6 +1976,10 @@ async def get_active_promotions():
 # CANCEL PROMOTION
 #
 # POST /promotions/{promotion_id}/cancel
+#
+# This legacy endpoint is deliberately limited to active
+# subscription-included promotions. Pending and paid MTN
+# promotions must not be cancelled through this route.
 # ============================================================
 
 @router.post(
@@ -1985,82 +1989,52 @@ async def cancel_promotion(
     promotion_id: str,
     context: AuthenticatedContext = Depends(get_authenticated_context),
 ):
-
     authenticated_seller_id = str(context.user.id)
 
     try:
-
         response = (
-
             get_admin_supabase()
-
-            .table(
-                "product_promotions"
-            )
-
+            .table("product_promotions")
             .update({
-
-                "status":
-                    "cancelled"
-
+                "status": "stopped"
             })
-
-            .eq(
-                "id",
-                promotion_id
-            )
+            .eq("id", promotion_id)
             .eq("seller_id", authenticated_seller_id)
-
+            .eq("promotion_source", "subscription")
+            .eq("payment_status", "included")
+            .eq("status", "active")
             .execute()
-
         )
 
         if not response.data:
-
             raise HTTPException(
-
                 status_code=404,
-
-                detail=(
-                    "Promotion not found."
-                )
-
+                detail="Active included promotion not found.",
             )
 
         return {
-
-            "message":
-                "Promotion cancelled successfully",
-
-            "promotion":
-                response.data[0]
-
+            "message": "Included promotion stopped successfully",
+            "promotion": response.data[0],
         }
 
     except HTTPException:
-
         raise
 
     except Exception as e:
-
-        print(
-            "CANCEL PROMOTION ERROR:",
-            repr(e)
-        )
-
+        print("CANCEL PROMOTION ERROR:", repr(e))
         raise HTTPException(
-
             status_code=500,
-
-            detail=str(e)
-
+            detail=str(e),
         )
 
 
-# ============================================================
 # EXPIRE PROMOTION
 #
 # POST /promotions/{promotion_id}/expire
+#
+# A seller may only mark an active promotion expired after
+# its stored expiry timestamp has passed. Pending payments
+# are not eligible for this transition.
 # ============================================================
 
 @router.post(
@@ -2070,73 +2044,41 @@ async def expire_promotion(
     promotion_id: str,
     context: AuthenticatedContext = Depends(get_authenticated_context),
 ):
-
     authenticated_seller_id = str(context.user.id)
+    expiry_cutoff = datetime.now(timezone.utc).isoformat()
 
     try:
-
         response = (
-
             get_admin_supabase()
-
-            .table(
-                "product_promotions"
-            )
-
+            .table("product_promotions")
             .update({
-
-                "status":
-                    "expired"
-
+                "status": "expired"
             })
-
-            .eq(
-                "id",
-                promotion_id
-            )
+            .eq("id", promotion_id)
             .eq("seller_id", authenticated_seller_id)
-
+            .eq("status", "active")
+            .in_("payment_status", ["paid", "included"])
+            .lte("expires_at", expiry_cutoff)
             .execute()
-
         )
 
         if not response.data:
-
             raise HTTPException(
-
                 status_code=404,
-
-                detail=(
-                    "Promotion not found."
-                )
-
+                detail="No active promotion eligible for expiry was found.",
             )
 
         return {
-
-            "message":
-                "Promotion expired successfully",
-
-            "promotion":
-                response.data[0]
-
+            "message": "Promotion expired successfully",
+            "promotion": response.data[0],
         }
 
     except HTTPException:
-
         raise
 
     except Exception as e:
-
-        print(
-            "EXPIRE PROMOTION ERROR:",
-            repr(e)
-        )
-
+        print("EXPIRE PROMOTION ERROR:", repr(e))
         raise HTTPException(
-
             status_code=500,
-
-            detail=str(e)
-
+            detail=str(e),
         )
