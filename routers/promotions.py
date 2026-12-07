@@ -1982,50 +1982,17 @@ async def get_active_promotions():
 # promotions must not be cancelled through this route.
 # ============================================================
 
-@router.post(
-    "/promotions/{promotion_id}/cancel"
-)
+@router.post("/promotions/{promotion_id}/cancel")
 async def cancel_promotion(
     promotion_id: str,
     context: AuthenticatedContext = Depends(get_authenticated_context),
 ):
-    authenticated_seller_id = str(context.user.id)
-
-    try:
-        response = (
-            get_admin_supabase()
-            .table("product_promotions")
-            .update({
-                "status": "stopped"
-            })
-            .eq("id", promotion_id)
-            .eq("seller_id", authenticated_seller_id)
-            .eq("promotion_source", "subscription")
-            .eq("payment_status", "included")
-            .eq("status", "active")
-            .execute()
-        )
-
-        if not response.data:
-            raise HTTPException(
-                status_code=404,
-                detail="Active included promotion not found.",
-            )
-
-        return {
-            "message": "Included promotion stopped successfully",
-            "promotion": response.data[0],
-        }
-
-    except HTTPException:
-        raise
-
-    except Exception as e:
-        print("CANCEL PROMOTION ERROR:", repr(e))
-        raise HTTPException(
-            status_code=500,
-            detail=str(e),
-        )
+    # Included allocations are immutable. They expire automatically; suppliers
+    # cannot stop them to free a slot or substitute another product.
+    raise HTTPException(
+        status_code=409,
+        detail="Included promotion allocations are locked until expiry.",
+    )
 
 
 # EXPIRE PROMOTION

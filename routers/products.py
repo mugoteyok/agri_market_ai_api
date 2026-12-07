@@ -1,13 +1,13 @@
 
 from fastapi import APIRouter, HTTPException, Depends
 
-from database import supabase
+from database import get_admin_supabase, supabase
 
 from auth import get_authenticated_user
 
 from schemas.product import ProductCreate
 
-from datetime import datetime
+from datetime import datetime, timezone
 
 
 router = APIRouter()
@@ -1164,6 +1164,27 @@ async def delete_product(
 
             )
 
+        locked_promotion = (
+            get_admin_supabase()
+            .table("product_promotions")
+            .select("id")
+            .eq("product_id", product_id)
+            .eq("seller_id", str(user.id))
+            .eq("promotion_source", "subscription")
+            .eq("payment_status", "included")
+            .eq("status", "active")
+            .or_(
+                "expires_at.is.null,"
+                f"expires_at.gt.{datetime.now(timezone.utc).isoformat()}"
+            )
+            .limit(1)
+            .execute()
+        )
+        if locked_promotion.data:
+            raise HTTPException(
+                status_code=409,
+                detail="This product has a locked included promotion and cannot be deleted until it expires.",
+            )
 
         # ====================================================
         # DELETE PRODUCT

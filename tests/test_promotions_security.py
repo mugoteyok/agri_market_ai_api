@@ -104,48 +104,38 @@ class PromotionSecurityTests(IsolatedAsyncioTestCase):
         self.assertEqual(raised.exception.status_code,404)
         self.assertIn(("seller_id",SUPPLIER),query.filters)
 
-    async def test_cancel_and_expire_updates_are_seller_scoped(self):
-        for endpoint in (promotions.cancel_promotion, promotions.expire_promotion):
-            query = Query([])
-            admin = Client(query)
-            with patch.object(promotions, "get_admin_supabase", return_value=admin):
-                with self.assertRaises(HTTPException) as raised:
-                    await endpoint(PROMOTION, make_context())
+    async def test_cancel_is_rejected_without_database_access(self):
+        with patch.object(promotions, "get_admin_supabase") as admin:
+            with self.assertRaises(HTTPException) as raised:
+                await promotions.cancel_promotion(PROMOTION, make_context())
 
-            self.assertEqual(raised.exception.status_code, 404)
-            self.assertIn(("id", PROMOTION), query.filters)
-            self.assertIn(("seller_id", SUPPLIER), query.filters)
+        self.assertEqual(raised.exception.status_code, 409)
+        admin.assert_not_called()
 
-            if endpoint is promotions.cancel_promotion:
-                self.assertIn(("promotion_source", "subscription"), query.filters)
-                self.assertIn(("payment_status", "included"), query.filters)
-                self.assertIn(("status", "active"), query.filters)
-                self.assertEqual(query.updated, {"status": "stopped"})
-            else:
-                self.assertIn(("status", "active"), query.filters)
-                self.assertIn(("payment_status", ["paid", "included"]), query.filters)
-                expiry_filters = [
-                    value for key, value in query.filters if key == "expires_at"
-                ]
-                self.assertEqual(len(expiry_filters), 1)
-                self.assertTrue(expiry_filters[0].endswith("+00:00"))
-                self.assertEqual(query.updated, {"status": "expired"})
-
-
-
-    async def test_cancel_stops_only_active_subscription_included_promotion(self):
-        query = Query([{"id": PROMOTION, "status": "stopped"}])
+    async def test_expire_update_is_seller_scoped(self):
+        query = Query([])
         admin = Client(query)
-
         with patch.object(promotions, "get_admin_supabase", return_value=admin):
-            result = await promotions.cancel_promotion(PROMOTION, make_context())
+            with self.assertRaises(HTTPException) as raised:
+                await promotions.expire_promotion(PROMOTION, make_context())
 
-        self.assertEqual(result["promotion"]["status"], "stopped")
-        self.assertEqual(query.updated, {"status": "stopped"})
+        self.assertEqual(raised.exception.status_code, 404)
+        self.assertIn(("id", PROMOTION), query.filters)
         self.assertIn(("seller_id", SUPPLIER), query.filters)
-        self.assertIn(("promotion_source", "subscription"), query.filters)
-        self.assertIn(("payment_status", "included"), query.filters)
         self.assertIn(("status", "active"), query.filters)
+        self.assertIn(("payment_status", ["paid", "included"]), query.filters)
+        self.assertEqual(query.updated, {"status": "expired"})
+
+
+    async def test_supplier_cannot_stop_included_allocations(self):
+        with patch.object(promotions, "get_admin_supabase") as admin:
+            with self.assertRaises(HTTPException) as raised:
+                await promotions.cancel_promotion(PROMOTION, make_context())
+
+        self.assertEqual(raised.exception.status_code, 409)
+        self.assertIn("locked until expiry", raised.exception.detail.lower())
+        admin.assert_not_called()
+
 
     async def test_expire_requires_active_paid_or_included_promotion_past_expiry(self):
         query = Query([{"id": PROMOTION, "status": "expired"}])
