@@ -11,7 +11,7 @@ router = APIRouter(prefix="/recommendations", tags=["Disease Supply Recommendati
 MAX_TREATMENTS = 3
 MAX_TOOLS = 2
 MAX_PREVENTION = 2
-MAX_NUTRITION = 2
+MAX_NUTRITION = 3
 SAFETY_NOTE = (
     "Recommendations are catalogue matches, not treatment approvals. "
     "For pesticides and fungicides, verify the active ingredient and the "

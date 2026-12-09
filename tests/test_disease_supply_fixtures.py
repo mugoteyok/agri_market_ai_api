@@ -61,6 +61,16 @@ def make_product(product_id, name, crop, category, active_ingredient, pathogens,
     }
 
 
+def make_nutrition_product(product_id, name, crop="beans", category="Fertilizers"):
+    """Synthetic offline fixture; never represents real supplier inventory."""
+    return {
+        "id": product_id, "product_name": name, "description": "Synthetic crop-specific nutrition test fixture.",
+        "crop": crop, "category": category, "brand": "TEST FIXTURE", "quantity": 5, "unit": "kg", "price_per_unit": 1000,
+        "region": "Kampala", "image_url": None, "image_urls": [], "status": "available", "created_at": "2026-01-01T00:00:00Z",
+        "seller_id": "fixture-supplier", "seller_type": "supplier", "product_type": "supply", "availability": "in_stock",
+        "rating": 0, "supplier_location": "Kampala", "recommendation_tags": {"category": "nutrition", "crop_types": [crop]},
+    }
+
 TEST_PRODUCTS = [
     make_product(
         "fixture-coffee-rust", "Absolute Star 400 SC", "coffee", "Pesticides",
@@ -137,12 +147,12 @@ class DiseaseSupplyFixtureTests(unittest.TestCase):
     def setUp(self):
         self.client = FakeClient(TEST_RULES, TEST_PRODUCTS)
 
-    def recommend(self, crop, diagnosis):
+    def recommend(self, crop, diagnosis, diagnosis_status="disease"):
         with patch.object(matcher, "_get_service_client", return_value=self.client):
             return matcher.get_disease_supply_matches(
                 crop=crop,
                 disease=diagnosis,
-                diagnosis_status="disease",
+                diagnosis_status=diagnosis_status,
                 _user={"id": "offline-test-user"},
             )
 
@@ -220,6 +230,36 @@ class DiseaseSupplyFixtureTests(unittest.TestCase):
         self.client.tables['products'] = [generic]
         result = self.recommend('maize', 'aphid infestation')
         self.assertEqual([], self.treatment_names(result))
+
+    def test_diseased_beans_returns_three_nutrition_products(self):
+        self.client.tables["products"].extend([
+            make_nutrition_product("fixture-beans-npk", "NPK 11:29:23"),
+            make_nutrition_product("fixture-beans-dap", "DAP 18:46:0"),
+            make_nutrition_product("fixture-beans-rhizobium", "Bean Rhizobium Inoculant", category="Bio-inputs"),
+        ])
+        result = self.recommend("beans", "rust")
+        groups = [g for g in result["recommendations"] if g["section"] == "nutrition"]
+        self.assertEqual(1, len(groups))
+        self.assertEqual(3, groups[0]["product_count"])
+        self.assertCountEqual(["NPK 11:29:23", "DAP 18:46:0", "Bean Rhizobium Inoculant"], [p["product_name"] for p in groups[0]["products"]])
+        self.assertEqual(["Pyrazole 500 EC"], self.treatment_names(result))
+        self.assertTrue(all(p["product_role"] == "crop_nutrition_candidate" for p in groups[0]["products"]))
+
+    def test_healthy_beans_returns_three_crop_matched_nutrition_products(self):
+        self.client.tables["products"].extend([
+            make_nutrition_product("fixture-beans-npk", "NPK 11:29:23"),
+            make_nutrition_product("fixture-beans-dap", "DAP 18:46:0"),
+            make_nutrition_product("fixture-beans-rhizobium", "Bean Rhizobium Inoculant", category="Bio-inputs"),
+            make_nutrition_product("fixture-maize-npk", "Maize NPK", crop="maize"),
+        ])
+        result = self.recommend("beans", "healthy", diagnosis_status="healthy")
+        groups = [g for g in result["recommendations"] if g["section"] == "nutrition"]
+        self.assertEqual(1, len(groups))
+        self.assertEqual(3, groups[0]["product_count"])
+        names = [p["product_name"] for p in groups[0]["products"]]
+        self.assertCountEqual(["NPK 11:29:23", "DAP 18:46:0", "Bean Rhizobium Inoculant"], names)
+        self.assertNotIn("Maize NPK", names)
+        self.assertFalse(any(g["section"] == "treatment" for g in result["recommendations"]))
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
